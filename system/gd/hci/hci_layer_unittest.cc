@@ -126,6 +126,57 @@ protected:
                      "assert failed: thread_->GetReactor()->WaitForIdle(2s)");
   }
 
+  // Sends a RESET through the layer, answers it and waits for its callback: proves that
+  // commands still go out and complete one at a time.
+  void AssertResetRoundTrip() {
+    std::promise<void> completed;
+    auto completed_future = completed.get_future();
+    hci_->EnqueueCommand(ResetBuilder::Create(),
+                         client_handler_->BindOnce(
+                                 [](std::promise<void> promise, CommandCompleteView view) {
+                                   ASSERT_TRUE(view.IsValid());
+                                   promise.set_value();
+                                 },
+                                 std::move(completed)));
+    auto sent_command = hal_->GetSentCommand();
+    ASSERT_TRUE(sent_command.has_value());
+    ASSERT_TRUE(ResetView::Create(CommandView::Create(*sent_command)).IsValid());
+    hal_->InjectEvent(ResetCompleteBuilder::Create(1, ErrorCode::SUCCESS));
+    ASSERT_EQ(std::future_status::ready, completed_future.wait_for(std::chrono::seconds(1)));
+  }
+
+  // A response for some other command arrives while the initial RESET is outstanding. It must
+  // not abort, and it must not be taken as the RESET's answer.
+  void AssertStrayResponseIgnoredWhileWaiting(std::unique_ptr<packet::BasePacketBuilder> stray) {
+    FailIfResetNotSent();
+    hal_->InjectEvent(std::move(stray));
+    sync_handler();
+
+    // Had the stray been taken as the RESET's answer, the layer would be idle and would send
+    // this straight away.
+    hci_->EnqueueCommand(ResetBuilder::Create(),
+                         client_handler_->BindOnce([](CommandCompleteView /* view */) {}));
+    ASSERT_FALSE(hal_->GetSentCommand(std::chrono::milliseconds(100)).has_value());
+
+    // The real answer releases the queued command.
+    hal_->InjectEvent(ResetCompleteBuilder::Create(1, ErrorCode::SUCCESS));
+    ASSERT_TRUE(hal_->GetSentCommand().has_value());
+    hal_->InjectEvent(ResetCompleteBuilder::Create(1, ErrorCode::SUCCESS));
+    sync_handler();
+
+    ASSERT_NO_FATAL_FAILURE(AssertResetRoundTrip());
+  }
+
+  // A response arrives while no command is outstanding at all.
+  void AssertUnsolicitedResponseIgnored(std::unique_ptr<packet::BasePacketBuilder> stray) {
+    FailIfResetNotSent();
+    hal_->InjectEvent(ResetCompleteBuilder::Create(1, ErrorCode::SUCCESS));
+    hal_->InjectEvent(std::move(stray));
+    sync_handler();
+
+    ASSERT_NO_FATAL_FAILURE(AssertResetRoundTrip());
+  }
+
   os::Thread* thread_ = nullptr;
   os::Handler* client_handler_ = nullptr;
   std::unique_ptr<hal::TestHciHal> hal_ = nullptr;
@@ -444,52 +495,42 @@ TEST_F(HciLayerTest, vendor_specific_status_instead_of_complete) {
   ASSERT_EQ(OpCode::LE_GET_VENDOR_CAPABILITIES, callback_future.get());
 }
 
-TEST_F(HciLayerDeathTest,
-       command_complete_callback_is_invoked_with_an_opcode_that_does_not_match_command_queue) {
-  ASSERT_DEATH(
-          {
-            FailIfResetNotSent();
-            hci_->EnqueueCommand(ReadClockOffsetBuilder::Create(0x001),
-                                 client_handler_->BindOnce([](CommandCompleteView /* view */) {}));
-            hal_->InjectEvent(ReadClockOffsetStatusBuilder::Create(ErrorCode::SUCCESS, 1));
-            sync_handler();
-          },
-          "");
+// The MediaTek connsys controller sometimes repeats the Command Complete of an LE enable
+// command after answering it. Seen on camellia as "Waiting for LE_REMOVE_ADVERTISING_SET(0x203c),
+// got LE_SET_EXTENDED_ADVERTISING_ENABLE(0x2039)".
+TEST_F(HciLayerTest, stray_command_complete_while_waiting_is_discarded) {
+  AssertStrayResponseIgnoredWhileWaiting(
+          LeSetExtendedAdvertisingEnableCompleteBuilder::Create(1, ErrorCode::SUCCESS));
 }
 
-TEST_F(HciLayerDeathTest,
-       command_status_callback_is_invoked_with_an_opcode_that_does_not_match_command_queue) {
-  ASSERT_DEATH(
-          {
-            FailIfResetNotSent();
-            hci_->EnqueueCommand(ReadClockOffsetBuilder::Create(0x001),
-                                 client_handler_->BindOnce([](CommandStatusView /* view */) {}));
-            hal_->InjectEvent(ReadClockOffsetStatusBuilder::Create(ErrorCode::SUCCESS, 1));
-            sync_handler();
-          },
-          "");
+TEST_F(HciLayerTest, stray_command_status_while_waiting_is_discarded) {
+  AssertStrayResponseIgnoredWhileWaiting(
+          ReadClockOffsetStatusBuilder::Create(ErrorCode::SUCCESS, 1));
 }
 
-TEST_F(HciLayerDeathTest, command_complete_callback_is_invoked_but_command_queue_empty) {
-  ASSERT_DEATH(
-          {
-            FailIfResetNotSent();
-            hal_->InjectEvent(ResetCompleteBuilder::Create(1, ErrorCode::SUCCESS));
-            hal_->InjectEvent(ResetCompleteBuilder::Create(1, ErrorCode::SUCCESS));
-            sync_handler();
-          },
-          "");
+TEST_F(HciLayerTest, unsolicited_command_complete_is_discarded) {
+  AssertUnsolicitedResponseIgnored(
+          LeSetExtendedScanEnableCompleteBuilder::Create(1, ErrorCode::SUCCESS));
 }
 
-TEST_F(HciLayerDeathTest, command_status_callback_is_invoked_but_command_queue_empty) {
-  ASSERT_DEATH(
-          {
-            FailIfResetNotSent();
-            hal_->InjectEvent(ResetCompleteBuilder::Create(1, ErrorCode::SUCCESS));
-            hal_->InjectEvent(ReadClockOffsetStatusBuilder::Create(ErrorCode::SUCCESS, 1));
-            sync_handler();
-          },
-          "");
+TEST_F(HciLayerTest, unsolicited_command_status_is_discarded) {
+  AssertUnsolicitedResponseIgnored(ReadClockOffsetStatusBuilder::Create(ErrorCode::SUCCESS, 1));
+}
+
+// Dropping a stray response must leave the outstanding command's timeout armed: if the stray
+// really was its answer, the layer still recovers through the timeout path.
+TEST_F(HciLayerTest, stray_command_complete_keeps_the_hci_timeout_armed) {
+  FailIfResetNotSent();
+  hal_->InjectEvent(LeSetExtendedAdvertisingEnableCompleteBuilder::Create(1, ErrorCode::SUCCESS));
+  sync_handler();
+
+  FakeTimerAdvance(getHciTimeoutMs().count());
+  sync_handler();
+
+  auto sent_command = hal_->GetSentCommand();
+  ASSERT_TRUE(sent_command.has_value());
+  auto debug_info_view = ControllerDebugInfoView::Create(VendorCommandView::Create(*sent_command));
+  ASSERT_TRUE(debug_info_view.IsValid());
 }
 
 TEST_F(HciLayerTest, command_status_callback_is_invoked_with_failure_status) {
