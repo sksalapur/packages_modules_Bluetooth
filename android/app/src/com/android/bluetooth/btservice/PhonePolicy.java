@@ -608,7 +608,25 @@ public class PhonePolicy implements AdapterService.BluetoothStateCallback {
             if (prevState == STATE_CONNECTING || prevState == STATE_DISCONNECTING) {
                 mDatabaseManager.setDisconnection(device, profile);
             }
-            handleAllProfilesDisconnected(device);
+            // A single profile can drop while the ACL and the other profiles stay up: a
+            // multipoint headset sends AVDTP ABORT on A2DP when it hands audio to its other
+            // source, and leaves HFP connected. Without this, nothing ever reconnects A2DP,
+            // because connectOtherProfile() is otherwise only reached from a STATE_CONNECTED
+            // transition and no profile transitions again.
+            //
+            // Only an established A2DP or HFP link that drops re-arms the retry. Those two
+            // are the profiles processConnectOtherProfiles() bounds with mA2dpRetrySet and
+            // mHeadsetRetrySet; every other profile it retries unconditionally, so reacting
+            // to any DISCONNECTED, including a failed CONNECTING attempt, would let one
+            // profile that keeps failing (LE Audio, HID, PAN...) retry every
+            // CONNECT_OTHER_PROFILES_TIMEOUT for as long as HFP stays up.
+            boolean allDisconnected = handleAllProfilesDisconnected(device);
+            if (!allDisconnected
+                    && prevState == STATE_CONNECTED
+                    && (profile == BluetoothProfile.A2DP
+                            || profile == BluetoothProfile.HEADSET)) {
+                connectOtherProfile(device);
+            }
         }
     }
 
