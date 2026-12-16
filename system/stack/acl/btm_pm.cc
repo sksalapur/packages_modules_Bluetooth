@@ -75,6 +75,16 @@ uint8_t pm_pend_id = 0; /* the id pf the module, which has a pending PM cmd */
 constexpr char kBtmLogTag[] = "ACL";
 }  // namespace
 
+// camellia (MT6833): the connsys controller advertises sniff-subrating support
+// in its feature bits, but answers HCI Sniff_Subrating (0x0811) with a Command
+// Status event carrying COMMAND_DISALLOWED instead of the Command Complete the
+// spec requires. AOSP treats the wrong response *form* as fatal (the
+// "Waiting for" asserts in system/gd/hci/hci_layer.cc), so
+// com.android.bluetooth aborts and any audio link drops as soon as the stack
+// sub-rates a sniff link. Sniff subrating is a power optimisation only, so
+// never ask for it on this controller.
+static bool controller_supports_sniff_subrating() { return false; }
+
 static void send_sniff_subrating(uint16_t handle, const RawAddress& addr, uint16_t max_lat,
                                  uint16_t min_rmt_to, uint16_t min_loc_to) {
   uint16_t new_max_lat = 0;
@@ -297,7 +307,7 @@ tBTM_STATUS BTM_SetSsrParams(const RawAddress& remote_bda, uint16_t max_lat, uin
     return tBTM_STATUS::BTM_UNKNOWN_ADDR;
   }
 
-  if (!bluetooth::shim::GetController()->SupportsSniffSubrating()) {
+  if (!controller_supports_sniff_subrating()) {
     log::info("No controller support for sniff subrating");
     return tBTM_STATUS::BTM_SUCCESS;
   }
@@ -500,7 +510,7 @@ static tBTM_STATUS btm_pm_snd_md_req(uint16_t handle, uint8_t pm_id, int link_in
     log::debug("Need to wake first");
     md_res.mode = BTM_PM_MD_ACTIVE;
   } else if (BTM_PM_MD_SNIFF == md_res.mode && p_cb->max_lat) {
-    if (bluetooth::shim::GetController()->SupportsSniffSubrating()) {
+    if (controller_supports_sniff_subrating()) {
       log::debug("Sending sniff subrating to controller");
       send_sniff_subrating(handle, p_cb->bda_, p_cb->max_lat, p_cb->min_rmt_to, p_cb->min_loc_to);
     }
