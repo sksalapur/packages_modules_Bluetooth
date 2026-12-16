@@ -480,8 +480,50 @@ struct HciLayer::impl {
     }
   }
 
+  // The MediaTek connsys controller (MT6833, soc2_2) now and then delivers a second Command
+  // Complete for LE Set Extended Advertising Enable or LE Set Extended Scan Enable after that
+  // command was already answered. The asserts below and in handle_command_response() would
+  // restart the Bluetooth process for it, dropping every link, and the HAL often fails its first
+  // re-initialisation too. Drop such a stray response here, before it is logged against the
+  // wrong command, as the pre-GD stack did. If it really was the answer to the outstanding
+  // command, that command times out and on_hci_timeout() recovers exactly as before, because its
+  // alarm stays armed. Returns true if the event was dropped.
+  bool drop_stray_command_response(EventView event) {
+    EventCode event_code = event.GetEventCode();
+    OpCode op_code;
+    uint8_t num_hci_command_packets;
+    if (event_code == EventCode::COMMAND_COMPLETE) {
+      auto view = CommandCompleteView::Create(event);
+      log::assert_that(view.IsValid(), "assert failed: view.IsValid()");
+      op_code = view.GetCommandOpCode();
+      num_hci_command_packets = view.GetNumHciCommandPackets();
+    } else if (event_code == EventCode::COMMAND_STATUS) {
+      auto view = CommandStatusView::Create(event);
+      log::assert_that(view.IsValid(), "assert failed: view.IsValid()");
+      op_code = view.GetCommandOpCode();
+      num_hci_command_packets = view.GetNumHciCommandPackets();
+    } else {
+      return false;
+    }
+    // Opcode 0x0 is flow control, allowed at any time (BT Core spec 5.2, Volume 4, Part E,
+    // section 4.4). After a timeout, handle_command_response() discards what arrives itself.
+    if (op_code == OpCode::NONE || op_code == waiting_command_ ||
+        waiting_command_ == OpCode::CONTROLLER_DEBUG_INFO) {
+      return false;
+    }
+    log::error("Discarding unexpected {} for {} while waiting for {}", EventCodeText(event_code),
+               OpCodeText(op_code), OpCodeText(waiting_command_));
+    // Its credit count is still the controller's current one, as for flow control.
+    command_credits_ = num_hci_command_packets;
+    send_next_command();
+    return true;
+  }
+
   void on_hci_event(EventView event) {
     log::assert_that(event.IsValid(), "assert failed: event.IsValid()");
+    if (drop_stray_command_response(event)) {
+      return;
+    }
     if (command_queue_.empty()) {
       auto event_code = event.GetEventCode();
       // BT Core spec 5.2 (Volume 4, Part E section 4.4) allows anytime
