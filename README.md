@@ -160,3 +160,19 @@ binary directly. By default, it will try to run on hci0 but you can pass it
 ```sh
 $OUTPUT_DIR/debug/btadapterd --hci=$HCI INIT_gd_hci=true
 ```
+
+---
+
+## VoltageOS 17 Fork Changes (`camellia`, branch `voltage-17`)
+
+Forked from [VoltageOS/packages_modules_Bluetooth](https://github.com/VoltageOS/packages_modules_Bluetooth) (`17`) for Xiaomi `camellia` (MT6833 connsys):
+
+- `2a4dd6840b` — `camellia: apply bluetooth_mtk_sniff_subrating`: Avoids GD HCI abort when MediaTek connsys returns `Command Status (COMMAND_DISALLOWED)` for `HCI_Sniff_Subrating`.
+- `921c345170` — `camellia: apply bluetooth_a2dp_reconnect_after_profile_drop`: Re-arms `processConnectOtherProfiles()` when a multipoint headset drops A2DP while keeping HFP up.
+- `850c22cee6` — `camellia: apply bluetooth_mtk_stray_command_response`: Filters unexpected/stray Command Complete or Command Status events in `on_hci_event()` with no matching outstanding command instead of crashing `com.android.bluetooth`.
+
+### Credits
+- **[AOSP](https://android.googlesource.com/platform/packages/modules/Bluetooth)** & **[VoltageOS](https://github.com/VoltageOS)** — Base Bluetooth stack.
+- **[cristidclxvi](https://github.com/cristidclxvi)** — `bluetooth_mtk_sniff_subrating.patch` & `bluetooth_mtk_stray_command_response.patch`.
+- **[Clément Songis](https://github.com/clement-songis)** — `bluetooth_a2dp_reconnect_after_profile_drop.patch`.
+- **[sksalapur](https://github.com/sksalapur)** — VoltageOS 17 (`voltage-17`) integration.
