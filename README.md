@@ -175,4 +175,3 @@ Forked from [VoltageOS/packages_modules_Bluetooth](https://github.com/VoltageOS/
 - **[AOSP](https://android.googlesource.com/platform/packages/modules/Bluetooth)** & **[VoltageOS](https://github.com/VoltageOS)** — Base Bluetooth stack.
 - **[cristidclxvi](https://github.com/cristidclxvi)** — `bluetooth_mtk_sniff_subrating.patch` & `bluetooth_mtk_stray_command_response.patch`.
 - **[Clément Songis](https://github.com/clement-songis)** — `bluetooth_a2dp_reconnect_after_profile_drop.patch`.
-- **[sksalapur](https://github.com/sksalapur)** — VoltageOS 17 (`voltage-17`) integration.
